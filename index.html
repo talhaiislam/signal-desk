@@ -27,16 +27,17 @@ summary{cursor:pointer;margin-top:8px;color:var(--mu)}
 </head>
 <body>
 <div class="row"><h1>Signal Desk</h1><span class="mu" id="status">Loading…</span></div>
-<div class="mu">Binance USDⓈ-M Futures · live · % = indicators ka agreement score hai, jeetne ki probability NAHI</div>
+<div class="mu">Binance USDⓈ-M Futures · live · % = indicator agreement score, NOT win probability</div>
 <div class="bar" id="tfs"></div>
+<div class="bar" id="modes"></div>
 <div class="grid" id="grid"></div>
-<div class="box mu">Signal sirf band (closed) candles par banta hai. LONG ≥ 65%, SHORT ≤ 35%, warna WAIT. News, Fed events aur ETF flows is page mein shamil nahi. Backtest sirf technical score ka hai (funding/OI/sentiment aur higher-timeframe filter ke baghair, exit TP1 ya SL par). Financial advice nahi.</div>
+<div class="box mu">Signals use closed candles only. <b>Strict</b>: score ≥ 75%, ADX ≥ 25 and higher-timeframe trend must agree. <b>Normal</b>: score ≥ 65%, higher timeframe must not oppose. News, Fed events and ETF flows are not included. The backtest applies the same rules to the technical score only (no funding, open interest or sentiment), exiting at TP1 or SL. Not financial advice.</div>
 <script>
 const API='https://fapi.binance.com';
 const PAIRS=['BTCUSDT','ETHUSDT','XRPUSDT','XAUTUSDT'];
 const TFS=['15m','1h','4h','1d'];
 const HIGHER={'15m':'1h','1h':'4h','4h':'1d','1d':'1w'};
-let tf='1h', run=0, fng=null;
+let tf='1h', strict=true, run=0, fng=null;
 const $=id=>document.getElementById(id);
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 
@@ -48,7 +49,7 @@ async function get(path){
 async function klines(s,i,n){
   const d=await get(`/fapi/v1/klines?symbol=${s}&interval=${i}&limit=${n}`);
   const now=Date.now();
-  return d.filter(k=>k[6]<now).map(k=>({o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5]}));
+  return d.filter(k=>k[6]<now).map(k=>({t:k[6],o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5]}));
 }
 
 /* ---------- indicators ---------- */
@@ -84,7 +85,7 @@ function compute(c){
 function votes(c,d,i){
   const p=d.cl[i],v=[];
   const t=(p>d.e200[i]?1:-1);
-  v.push(['EMA 200 trend',t,20,t>0?'Price upar':'Price neeche']);
+  v.push(['EMA 200 trend',t,20,t>0?'Price above':'Price below']);
   const x=d.e20[i]>d.e50[i]?1:-1;
   v.push(['EMA 20/50',x,15,x>0?'Bullish':'Bearish']);
   v.push(['SuperTrend (10,3)',d.st[i],15,d.st[i]>0?'Buy':'Sell']);
@@ -98,7 +99,7 @@ function votes(c,d,i){
   if(i>=20){
     const hi=Math.max(...c.slice(i-20,i).map(k=>k.h)),lo=Math.min(...c.slice(i-20,i).map(k=>k.l));
     const b=p>hi?1:p<lo?-1:0;
-    v.push(['Structure (20 bar)',b,8,b>0?'Breakout up':b<0?'Breakdown':'Range ke andar']);
+    v.push(['Structure (20 bar)',b,8,b>0?'Breakout up':b<0?'Breakdown':'Inside range']);
     const av=c.slice(i-20,i).reduce((s,k)=>s+k.v,0)/20,rel=av?c[i].v/av:1;
     const vv=rel>1.2?(c[i].c>c[i].o?1:-1):0;
     v.push(['Volume',vv,6,rel.toFixed(2)+'x average']);
@@ -108,13 +109,25 @@ function votes(c,d,i){
 const score=v=>v.reduce((s,x)=>s+x[1]*x[2],0)/v.reduce((s,x)=>s+x[2],0);
 const toPct=s=>Math.round(clamp(50+s*45,5,95));
 
+/* higher-timeframe trend and the one entry rule used by live signals and backtest */
+const trend=(h,j)=>j<50?0:(h.cl[j]>h.e50[j]&&h.st[j]>0)?1:(h.cl[j]<h.e50[j]&&h.st[j]<0)?-1:0;
+function rule(pct,adx,hs){
+  const th=strict?75:65;
+  const side=pct>=th?1:pct<=100-th?-1:0;
+  if(!side) return {side:0,why:'Indicators do not agree enough.'};
+  if(hs===-side) return {side:0,why:'Higher timeframe trend is against it.'};
+  if(strict&&hs!==side) return {side:0,why:'Higher timeframe trend does not confirm.'};
+  if(strict&&adx<25) return {side:0,why:'Trend too weak (ADX below 25).'};
+  return {side,why:''};
+}
+
 /* ---------- backtest: SL 1.5 ATR, TP 2.25 ATR, 0.1% round-trip cost ---------- */
-function backtest(c,d){
-  let pos=null,n=0,w=0,R=0;
+function backtest(c,d,hc,h){
+  let pos=null,n=0,w=0,R=0,j=-1;
   for(let i=200;i<c.length-1;i++){
+    while(j+1<hc.length&&hc[j+1].t<=c[i].t)j++;
     if(!pos){
-      const p=toPct(score(votes(c,d,i)));
-      const side=p>=65?1:p<=35?-1:0;
+      const {side}=rule(toPct(score(votes(c,d,i))),d.adx[i],trend(h,j));
       if(side){const e=c[i+1].o,risk=1.5*d.atr[i];if(risk>0)pos={side,e,risk,sl:e-side*risk,tp:e+side*1.5*risk};}
     }
     if(pos){
@@ -168,43 +181,45 @@ function skeleton(){
   $('grid').innerHTML=PAIRS.map(s=>`<div class="card"><div class="row"><span class="sym">${s.replace('USDT','/USDT')}</span><span><span class="px" id="px-${s}">—</span> <span id="ch-${s}" class="mu"></span></span></div><div id="b-${s}" class="mu">Analyzing…</div></div>`).join('');
   $('tfs').innerHTML=TFS.map(t=>`<button class="${t===tf?'on':''}" data-t="${t}">${t}</button>`).join('');
 }
+function modes(){$('modes').innerHTML=[['Strict',true],['Normal',false]].map(([n,v])=>`<button class="${v===strict?'on':''}" data-m="${n}">${n}</button>`).join('');}
+$('modes').onclick=e=>{const m=e.target.dataset.m;if(!m)return;strict=m==='Strict';modes();skeleton();prices();analyzeAll();};
 $('tfs').onclick=e=>{const t=e.target.dataset.t;if(!t)return;tf=t;skeleton();prices();analyzeAll();};
 
 async function analyze(s,id){
-  const [c,hc,m]=await Promise.all([klines(s,tf,1500),klines(s,HIGHER[tf],300),market(s)]);
+  const [c,hc,m]=await Promise.all([klines(s,tf,1500),klines(s,HIGHER[tf],1000),market(s)]);
   if(id!==run)return;
   const el=$('b-'+s);
-  if(c.length<250){el.textContent='History kam hai ('+c.length+' candles). Signal nahi.';return;}
+  if(c.length<250){el.textContent='Not enough history ('+c.length+' candles). No signal.';return;}
   const d=compute(c),i=c.length-1;
   const tech=votes(c,d,i),fund=fundVotes(s,m);
   // blend: technical 70%, derivatives/sentiment 30%
   const fs=fund.length?score(fund):0;
   let total=fund.length?score(tech)*0.7+fs*0.3:score(tech);
-  let htf='n/a',hs=0;
-  if(hc.length>=50){const h=compute(hc),j=hc.length-1;hs=(h.cl[j]>h.e50[j]&&h.st[j]>0)?1:(h.cl[j]<h.e50[j]&&h.st[j]<0)?-1:0;htf=hs>0?'Bullish':hs<0?'Bearish':'Mixed';}
+  const h=hc.length?compute(hc):null;
+  const hs=h?trend(h,hc.length-1):0;
+  const htf=hc.length<=50?'n/a':hs>0?'Bullish':hs<0?'Bearish':'Mixed';
   const lp=toPct(total),sp=100-lp;
-  let side=lp>=65?1:lp<=35?-1:0, why='';
-  if(side&&hs===-side){side=0;why=`${HIGHER[tf]} trend ulta hai`;}
+  const {side,why}=rule(lp,d.adx[i],hs);
   const p=c[i].c,risk=1.5*d.atr[i];
   const plan=side?`<div class="box">Entry ~<b>${fmt(p)}</b> · SL <b class="r">${fmt(p-side*risk)}</b> (${(risk/p*100).toFixed(2)}%)<br>TP1 <b class="g">${fmt(p+side*risk*1.5)}</b> (1:1.5) · TP2 <b class="g">${fmt(p+side*risk*2.5)}</b> (1:2.5)</div>`
-    :`<div class="box">No trade. ${why||'Indicators agree nahi kar rahe.'}</div>`;
-  const bt=backtest(c,d);
+    :`<div class="box">No trade. ${why}</div>`;
+  const bt=backtest(c,d,hc,h);
   const wr=bt.n?bt.w/bt.n*100:0;
-  const btTxt=bt.n<30?`Backtest: sirf ${bt.n} trades — bharosa karne ke liye kam.`
-    :`Backtest (${c.length} candles): ${bt.n} trades · win ${wr.toFixed(0)}% · net <b class="${bt.R>0?'g':'r'}">${bt.R>0?'+':''}${bt.R.toFixed(1)}R</b>${bt.R<=0?' — <b class="r">is pair/TF par nuqsan, signal follow mat karein</b>':''}`;
+  const btTxt=bt.n<30?`Backtest: ${bt.n} trades · win ${wr.toFixed(0)}% · net ${bt.R>0?'+':''}${bt.R.toFixed(1)}R. <b class="y">Sample too small to trust.</b>`
+    :`Backtest (${c.length} candles): ${bt.n} trades · win ${wr.toFixed(0)}% · net <b class="${bt.R>0?'g':'r'}">${bt.R>0?'+':''}${bt.R.toFixed(1)}R</b>${bt.R<=0?' — <b class="r">lost money on this pair/timeframe, do not follow</b>':''}`;
   const rows=a=>a.map(x=>`<tr><td>${x[0]}</td><td class="mu">${x[3]}</td><td class="${x[1]>0?'g':x[1]<0?'r':'y'}">${x[1]>0?'▲ Long':x[1]<0?'▼ Short':'● Neutral'}</td></tr>`).join('');
   const open=el.querySelector('details')?.open?'open':'';
   el.className='';
   el.innerHTML=`<div class="sig ${side>0?'g':side<0?'r':'y'}">${side>0?'LONG':side<0?'SHORT':'WAIT'}</div>
   <div class="meter"><div style="width:${lp}%;background:var(--g)">L ${lp}%</div><div style="width:${sp}%;background:var(--r)">S ${sp}%</div></div>
-  <div class="mu">${HIGHER[tf]} trend: ${htf}${s==='XAUTUSDT'?' · Gold: DXY/yields shamil nahi':''}</div>
+  <div class="mu">${HIGHER[tf]} trend: ${htf}${s==='XAUTUSDT'?' · Gold: DXY/yields not included':''}</div>
   ${plan}<div class="box">${btTxt}</div>
-  <details ${open}><summary>Poori analysis</summary><table><tr><td><b>Technical</b></td><td></td><td></td></tr>${rows(tech)}<tr><td><b>Market data</b></td><td></td><td></td></tr>${fund.length?rows(fund):'<tr><td>Data nahi mila</td></tr>'}</table></details>`;
+  <details ${open}><summary>Full analysis</summary><table><tr><td><b>Technical</b></td><td></td><td></td></tr>${rows(tech)}<tr><td><b>Market data</b></td><td></td><td></td></tr>${fund.length?rows(fund):'<tr><td>No data</td></tr>'}</table></details>`;
 }
 async function analyzeAll(){
   const id=++run;
   try{const f=await get('https://api.alternative.me/fng/?limit=1');fng=+f.data[0].value;}catch(e){fng=null;}
-  const res=await Promise.allSettled(PAIRS.map(s=>analyze(s,id).catch(e=>{if(id===run)$('b-'+s).textContent='Data error: '+e.message+'. 30s mein dobara try hoga.';throw e;})));
+  const res=await Promise.allSettled(PAIRS.map(s=>analyze(s,id).catch(e=>{if(id===run)$('b-'+s).textContent='Data error: '+e.message+'. Retrying in 30s.';throw e;})));
   if(id!==run)return;
   const bad=res.filter(x=>x.status==='rejected').length;
   $('status').textContent=bad?bad+' pair error':'Updated '+new Date().toLocaleTimeString();
@@ -218,7 +233,7 @@ async function prices(){
     }catch(e){$('px-'+s).style.color='var(--mu)';$('ch-'+s).textContent='stale';}
   }));
 }
-skeleton();prices();analyzeAll();
+modes();skeleton();prices();analyzeAll();
 setInterval(prices,3000);
 setInterval(analyzeAll,30000);
 </script>
