@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Signal Desk: BTC ETH XRP XAUT</title>
+<style>
+:root{--bg:#0b0f14;--card:#141b23;--line:#243040;--tx:#e6edf3;--mu:#8b98a9;--g:#22c55e;--r:#ef4444;--y:#eab308}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--tx);font:14px/1.45 system-ui,sans-serif;padding:10px;max-width:1100px;margin:auto}
+h1{font-size:18px}.mu{color:var(--mu);font-size:12px}.g{color:var(--g)}.r{color:var(--r)}.y{color:var(--y)}
+.bar{display:flex;gap:6px;margin:10px 0;flex-wrap:wrap}
+button{background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:8px 14px;cursor:pointer}
+button.on{background:#2563eb;border-color:#2563eb}
+.grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+.row{display:flex;justify-content:space-between;gap:8px;align-items:center}
+.sym{font-size:17px;font-weight:700}.px{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+.sig{font-size:22px;font-weight:800;margin-top:6px}
+.meter{display:flex;height:26px;border-radius:6px;overflow:hidden;margin:6px 0;font-weight:700;font-size:12px}
+.meter div{display:flex;align-items:center;justify-content:center;white-space:nowrap;color:#04100a;min-width:44px}
+table{width:100%;border-collapse:collapse;font-size:12px;margin-top:8px}
+td{padding:3px 2px;border-top:1px solid var(--line)}td:last-child{text-align:right}
+.box{border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:8px;font-size:12px}
+summary{cursor:pointer;margin-top:8px;color:var(--mu)}
+</style>
+</head>
+<body>
+<div class="row"><h1>Signal Desk</h1><span class="mu" id="status">Loading…</span></div>
+<div class="mu">Binance USDⓈ-M Futures · live · % = indicators ka agreement score hai, jeetne ki probability NAHI</div>
+<div class="bar" id="tfs"></div>
+<div class="grid" id="grid"></div>
+<div class="box mu">Signal sirf band (closed) candles par banta hai. LONG ≥ 65%, SHORT ≤ 35%, warna WAIT. News, Fed events aur ETF flows is page mein shamil nahi. Backtest sirf technical score ka hai (funding/OI/sentiment aur higher-timeframe filter ke baghair, exit TP1 ya SL par). Financial advice nahi.</div>
+<script>
+const API='https://fapi.binance.com';
+const PAIRS=['BTCUSDT','ETHUSDT','XRPUSDT','XAUTUSDT'];
+const TFS=['15m','1h','4h','1d'];
+const HIGHER={'15m':'1h','1h':'4h','4h':'1d','1d':'1w'};
+let tf='1h', run=0, fng=null;
+const $=id=>document.getElementById(id);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+
+async function get(path){
+  const r=await fetch(path.startsWith('http')?path:API+path);
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  return r.json();
+}
+async function klines(s,i,n){
+  const d=await get(`/fapi/v1/klines?symbol=${s}&interval=${i}&limit=${n}`);
+  const now=Date.now();
+  return d.filter(k=>k[6]<now).map(k=>({o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5]}));
+}
+
+/* ---------- indicators ---------- */
+function ema(a,n){const k=2/(n+1);let p=a[0];return a.map(x=>p=x*k+p*(1-k));}
+function rma(a,n){let p=a[0];return a.map((x,i)=>p=i<n?(p*i+x)/(i+1):(p*(n-1)+x)/n);}
+function compute(c){
+  const cl=c.map(x=>x.c);
+  const e20=ema(cl,20),e50=ema(cl,50),e200=ema(cl,200);
+  const up=cl.map((x,i)=>i?Math.max(x-cl[i-1],0):0),dn=cl.map((x,i)=>i?Math.max(cl[i-1]-x,0):0);
+  const au=rma(up,14),ad=rma(dn,14);
+  const rsi=au.map((u,i)=>u+ad[i]===0?50:100*u/(u+ad[i]));
+  const m12=ema(cl,12),m26=ema(cl,26),macd=m12.map((x,i)=>x-m26[i]),sigl=ema(macd,9);
+  const tr=c.map((x,i)=>i?Math.max(x.h-x.l,Math.abs(x.h-c[i-1].c),Math.abs(x.l-c[i-1].c)):x.h-x.l);
+  const atr=rma(tr,14),atr10=rma(tr,10);
+  const pdm=c.map((x,i)=>{if(!i)return 0;const u=x.h-c[i-1].h,d=c[i-1].l-x.l;return u>d&&u>0?u:0});
+  const mdm=c.map((x,i)=>{if(!i)return 0;const u=x.h-c[i-1].h,d=c[i-1].l-x.l;return d>u&&d>0?d:0});
+  const pr=rma(pdm,14),mr=rma(mdm,14);
+  const pdi=pr.map((x,i)=>atr[i]?100*x/atr[i]:0),mdi=mr.map((x,i)=>atr[i]?100*x/atr[i]:0);
+  const adx=rma(pdi.map((p,i)=>p+mdi[i]?100*Math.abs(p-mdi[i])/(p+mdi[i]):0),14);
+  // SuperTrend 10,3
+  let U=0,L=0,dir=1;
+  const st=c.map((x,i)=>{
+    const mid=(x.h+x.l)/2,bu=mid+3*atr10[i],bl=mid-3*atr10[i];
+    if(!i){U=bu;L=bl;return dir;}
+    const pc=c[i-1].c,pU=U,pL=L;
+    U=(bu<pU||pc>pU)?bu:pU; L=(bl>pL||pc<pL)?bl:pL;
+    if(x.c>pU)dir=1; else if(x.c<pL)dir=-1;
+    return dir;
+  });
+  return {cl,e20,e50,e200,rsi,macd,sigl,atr,pdi,mdi,adx,st};
+}
+/* returns list of [name, vote -1..1, weight, text] */
+function votes(c,d,i){
+  const p=d.cl[i],v=[];
+  const t=(p>d.e200[i]?1:-1);
+  v.push(['EMA 200 trend',t,20,t>0?'Price upar':'Price neeche']);
+  const x=d.e20[i]>d.e50[i]?1:-1;
+  v.push(['EMA 20/50',x,15,x>0?'Bullish':'Bearish']);
+  v.push(['SuperTrend (10,3)',d.st[i],15,d.st[i]>0?'Buy':'Sell']);
+  const h=d.macd[i]-d.sigl[i];
+  v.push(['MACD',h>0?1:-1,12,h>0?'Bullish':'Bearish']);
+  const r=d.rsi[i];
+  let rv=clamp((r-50)/20,-1,1); if(r>75)rv=-0.5; if(r<25)rv=0.5;
+  v.push(['RSI 14',rv,10,r.toFixed(1)+(r>75?' overbought':r<25?' oversold':'')]);
+  const dm=d.adx[i]>20?(d.pdi[i]>d.mdi[i]?1:-1):0;
+  v.push(['ADX / DMI',dm,10,'ADX '+d.adx[i].toFixed(0)+(dm?'':' (range)')]);
+  if(i>=20){
+    const hi=Math.max(...c.slice(i-20,i).map(k=>k.h)),lo=Math.min(...c.slice(i-20,i).map(k=>k.l));
+    const b=p>hi?1:p<lo?-1:0;
+    v.push(['Structure (20 bar)',b,8,b>0?'Breakout up':b<0?'Breakdown':'Range ke andar']);
+    const av=c.slice(i-20,i).reduce((s,k)=>s+k.v,0)/20,rel=av?c[i].v/av:1;
+    const vv=rel>1.2?(c[i].c>c[i].o?1:-1):0;
+    v.push(['Volume',vv,6,rel.toFixed(2)+'x average']);
+  }
+  return v;
+}
+const score=v=>v.reduce((s,x)=>s+x[1]*x[2],0)/v.reduce((s,x)=>s+x[2],0);
+const toPct=s=>Math.round(clamp(50+s*45,5,95));
+
+/* ---------- backtest: SL 1.5 ATR, TP 2.25 ATR, 0.1% round-trip cost ---------- */
+function backtest(c,d){
+  let pos=null,n=0,w=0,R=0;
+  for(let i=200;i<c.length-1;i++){
+    if(!pos){
+      const p=toPct(score(votes(c,d,i)));
+      const side=p>=65?1:p<=35?-1:0;
+      if(side){const e=c[i+1].o,risk=1.5*d.atr[i];if(risk>0)pos={side,e,risk,sl:e-side*risk,tp:e+side*1.5*risk};}
+    }
+    if(pos){
+      const k=c[i+1],long=pos.side>0;
+      const hitSL=long?k.l<=pos.sl:k.h>=pos.sl, hitTP=long?k.h>=pos.tp:k.l<=pos.tp;
+      if(hitSL||hitTP){
+        const cost=pos.e*0.001/pos.risk;
+        R+=(hitSL?-1:1.5)-cost; n++; if(!hitSL)w++; pos=null;
+      }
+    }
+  }
+  return {n,w,R};
+}
+
+/* ---------- derivatives + sentiment ---------- */
+async function market(s){
+  const q=await Promise.allSettled([
+    get(`/fapi/v1/premiumIndex?symbol=${s}`),
+    get(`/futures/data/openInterestHist?symbol=${s}&period=1h&limit=25`),
+    get(`/futures/data/globalLongShortAccountRatio?symbol=${s}&period=1h&limit=1`),
+    get(`/futures/data/takerlongshortRatio?symbol=${s}&period=1h&limit=4`),
+    get(`/fapi/v1/depth?symbol=${s}&limit=100`),
+    get(`/fapi/v1/ticker/24hr?symbol=${s}`)
+  ]);
+  return q.map(x=>x.status==='fulfilled'?x.value:null);
+}
+function fundVotes(s,[pi,oi,ls,tk,dp,t24]){
+  const v=[];
+  if(pi){const f=+pi.lastFundingRate*100;
+    const s1=f>0.03?-1:f<-0.01?1:0;
+    v.push(['Funding rate',s1,8,f.toFixed(4)+'%'+(s1<0?' (longs crowded)':s1>0?' (shorts crowded)':'')]);}
+  if(oi&&oi.length>1&&t24){
+    const ch=(+oi.at(-1).sumOpenInterest/+oi[0].sumOpenInterest-1)*100,pc=+t24.priceChangePercent;
+    const s2=ch>2?Math.sign(pc):0;
+    v.push(['Open interest 24h',s2,8,(ch>0?'+':'')+ch.toFixed(1)+'%']);}
+  if(ls&&ls.length){const r=+ls.at(-1).longShortRatio;
+    v.push(['Retail L/S (contrarian)',r>2?-1:r<0.8?1:0,5,r.toFixed(2)]);}
+  if(tk&&tk.length){const r=tk.reduce((a,x)=>a+ +x.buySellRatio,0)/tk.length;
+    v.push(['Taker buy/sell 4h',clamp((r-1)*5,-1,1),8,r.toFixed(2)]);}
+  if(dp){const sum=a=>a.reduce((n,x)=>n+x[0]*x[1],0);
+    const b=sum(dp.bids),a=sum(dp.asks),im=(b-a)/(b+a||1);
+    v.push(['Order book imbalance',clamp(im*2,-1,1),4,(im*100).toFixed(0)+'%']);}
+  if(fng!==null&&s!=='XAUTUSDT'){
+    v.push(['Fear & Greed (contrarian)',fng<25?1:fng>75?-1:0,6,fng+'/100']);}
+  return v;
+}
+
+/* ---------- UI ---------- */
+const fmt=x=>x>=1000?x.toLocaleString('en-US',{maximumFractionDigits:1}):x>=10?x.toFixed(2):x.toFixed(4);
+function skeleton(){
+  $('grid').innerHTML=PAIRS.map(s=>`<div class="card"><div class="row"><span class="sym">${s.replace('USDT','/USDT')}</span><span><span class="px" id="px-${s}">—</span> <span id="ch-${s}" class="mu"></span></span></div><div id="b-${s}" class="mu">Analyzing…</div></div>`).join('');
+  $('tfs').innerHTML=TFS.map(t=>`<button class="${t===tf?'on':''}" data-t="${t}">${t}</button>`).join('');
+}
+$('tfs').onclick=e=>{const t=e.target.dataset.t;if(!t)return;tf=t;skeleton();prices();analyzeAll();};
+
+async function analyze(s,id){
+  const [c,hc,m]=await Promise.all([klines(s,tf,1500),klines(s,HIGHER[tf],300),market(s)]);
+  if(id!==run)return;
+  const el=$('b-'+s);
+  if(c.length<250){el.textContent='History kam hai ('+c.length+' candles). Signal nahi.';return;}
+  const d=compute(c),i=c.length-1;
+  const tech=votes(c,d,i),fund=fundVotes(s,m);
+  // blend: technical 70%, derivatives/sentiment 30%
+  const fs=fund.length?score(fund):0;
+  let total=fund.length?score(tech)*0.7+fs*0.3:score(tech);
+  let htf='n/a',hs=0;
+  if(hc.length>=50){const h=compute(hc),j=hc.length-1;hs=(h.cl[j]>h.e50[j]&&h.st[j]>0)?1:(h.cl[j]<h.e50[j]&&h.st[j]<0)?-1:0;htf=hs>0?'Bullish':hs<0?'Bearish':'Mixed';}
+  const lp=toPct(total),sp=100-lp;
+  let side=lp>=65?1:lp<=35?-1:0, why='';
+  if(side&&hs===-side){side=0;why=`${HIGHER[tf]} trend ulta hai`;}
+  const p=c[i].c,risk=1.5*d.atr[i];
+  const plan=side?`<div class="box">Entry ~<b>${fmt(p)}</b> · SL <b class="r">${fmt(p-side*risk)}</b> (${(risk/p*100).toFixed(2)}%)<br>TP1 <b class="g">${fmt(p+side*risk*1.5)}</b> (1:1.5) · TP2 <b class="g">${fmt(p+side*risk*2.5)}</b> (1:2.5)</div>`
+    :`<div class="box">No trade. ${why||'Indicators agree nahi kar rahe.'}</div>`;
+  const bt=backtest(c,d);
+  const wr=bt.n?bt.w/bt.n*100:0;
+  const btTxt=bt.n<30?`Backtest: sirf ${bt.n} trades — bharosa karne ke liye kam.`
+    :`Backtest (${c.length} candles): ${bt.n} trades · win ${wr.toFixed(0)}% · net <b class="${bt.R>0?'g':'r'}">${bt.R>0?'+':''}${bt.R.toFixed(1)}R</b>${bt.R<=0?' — <b class="r">is pair/TF par nuqsan, signal follow mat karein</b>':''}`;
+  const rows=a=>a.map(x=>`<tr><td>${x[0]}</td><td class="mu">${x[3]}</td><td class="${x[1]>0?'g':x[1]<0?'r':'y'}">${x[1]>0?'▲ Long':x[1]<0?'▼ Short':'● Neutral'}</td></tr>`).join('');
+  const open=el.querySelector('details')?.open?'open':'';
+  el.className='';
+  el.innerHTML=`<div class="sig ${side>0?'g':side<0?'r':'y'}">${side>0?'LONG':side<0?'SHORT':'WAIT'}</div>
+  <div class="meter"><div style="width:${lp}%;background:var(--g)">L ${lp}%</div><div style="width:${sp}%;background:var(--r)">S ${sp}%</div></div>
+  <div class="mu">${HIGHER[tf]} trend: ${htf}${s==='XAUTUSDT'?' · Gold: DXY/yields shamil nahi':''}</div>
+  ${plan}<div class="box">${btTxt}</div>
+  <details ${open}><summary>Poori analysis</summary><table><tr><td><b>Technical</b></td><td></td><td></td></tr>${rows(tech)}<tr><td><b>Market data</b></td><td></td><td></td></tr>${fund.length?rows(fund):'<tr><td>Data nahi mila</td></tr>'}</table></details>`;
+}
+async function analyzeAll(){
+  const id=++run;
+  try{const f=await get('https://api.alternative.me/fng/?limit=1');fng=+f.data[0].value;}catch(e){fng=null;}
+  const res=await Promise.allSettled(PAIRS.map(s=>analyze(s,id).catch(e=>{if(id===run)$('b-'+s).textContent='Data error: '+e.message+'. 30s mein dobara try hoga.';throw e;})));
+  if(id!==run)return;
+  const bad=res.filter(x=>x.status==='rejected').length;
+  $('status').textContent=bad?bad+' pair error':'Updated '+new Date().toLocaleTimeString();
+}
+async function prices(){
+  await Promise.allSettled(PAIRS.map(async s=>{
+    try{
+      const t=await get(`/fapi/v1/ticker/24hr?symbol=${s}`),ch=+t.priceChangePercent;
+      $('px-'+s).textContent=fmt(+t.lastPrice);$('px-'+s).style.color='';
+      $('ch-'+s).textContent=(ch>0?'+':'')+ch.toFixed(2)+'%';$('ch-'+s).className=ch>=0?'g':'r';
+    }catch(e){$('px-'+s).style.color='var(--mu)';$('ch-'+s).textContent='stale';}
+  }));
+}
+skeleton();prices();analyzeAll();
+setInterval(prices,3000);
+setInterval(analyzeAll,30000);
+</script>
+</body>
+</html>
